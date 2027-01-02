@@ -69,11 +69,20 @@ let sales;
 let otherSales;
 let product;
 
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+// A start or a correction with a sale date before today needs the bill (warrantyFlow.test.js tests that rule): attached here
+const withBill = (body) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(body)) f.append(k, String(v));
+  f.append('invoice', new Blob([PNG], { type: 'image/png' }), 'bill.png');
+  return f;
+};
 const call = async (method, p, { body, auth = manager } = {}) => {
+  const late = /\/(start|sale-date)$/.test(p) && typeof body?.saleDate === 'string' && body.saleDate < today();
   const res = await fetch(`${baseUrl}/api/warranty-units${p}`, {
     method,
-    headers: { ...(auth && { Authorization: `Bearer ${auth}` }), ...(body && { 'Content-Type': 'application/json' }) },
-    body: body ? JSON.stringify(body) : undefined,
+    headers: { ...(auth && { Authorization: `Bearer ${auth}` }), ...(body && !late && { 'Content-Type': 'application/json' }) },
+    body: late ? withBill(body) : body ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, body: await res.json() };
 };
@@ -143,10 +152,10 @@ describe('warranty dates and IDs', () => {
     const code = newCode();
     assert.match(code, /^PX-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
     const body = code.slice(3);
-    for (const input of [code, code.toLowerCase(), code.replace(/-/g, ' '), body, body.replace('-', ''), `https://www.pixoxiq.com/department/warranty/u/${code}`, `https://www.pixoxiq.com/department/warranty/u/${code}/?x=1`]) {
+    for (const input of [code, code.toLowerCase(), code.replace(/-/g, ' '), body, body.replace('-', ''), `https://www.pixoxiq.com/department/warranty/u/${code}`, `https://www.pixoxiq.com/department/warranty/u/${code}/?x=1`, `https://ostik.example/warranty?id=${code}`, `https://ostik.example/warranty/?a=1&id=${code.toLowerCase()}#top`]) {
       assert.equal(parseCode(input), code, input);
     }
-    for (const bad of ['', 'PX-7K4M', 'hello', null, undefined]) assert.equal(parseCode(bad), null);
+    for (const bad of ['', 'PX-7K4M', 'hello', null, undefined, 'https://ostik.example/warranty', 'https://ostik.example/warranty?id=']) assert.equal(parseCode(bad), null, String(bad));
   });
 });
 
@@ -215,11 +224,22 @@ describe('creating IDs', () => {
   test('bad input creates nothing', async () => {
     const before_ = await WarrantyUnit.countDocuments();
     const noWarranty = await Product.create({ name: 'Cable', sku: 'CB-1' });
-    for (const bad of [{ quantity: 0 }, { quantity: 1001 }, { quantity: 1.5 }, { quantity: 'x' }, { productId: '' }, { productId: { $ne: null } }, { productId: noWarranty.id }, { dispatchDate: '2026-02-30' }, { dispatchDate: addDays(today(), 1) }, { batchNo: 'x'.repeat(61) }, { referenceNo: 'x'.repeat(61) }, { warranty: null }, { warranty: { period: 0, unit: 'months' } }, { warranty: { period: 1.5, unit: 'months' } }, { warranty: { period: 6, unit: 'weeks' } }]) {
+    for (const bad of [{ quantity: 0 }, { quantity: 1001 }, { quantity: 1.5 }, { quantity: 'x' }, { productId: '' }, { productId: { $ne: null } }, { brandId: noWarranty.id }, { brandId: 'x' }, { dispatchDate: '2026-02-30' }, { dispatchDate: addDays(today(), 1) }, { batchNo: 'x'.repeat(61) }, { referenceNo: 'x'.repeat(61) }, { warranty: null }, { warranty: { period: -1, unit: 'months' } }, { warranty: { period: 1.5, unit: 'months' } }, { warranty: { period: 6, unit: 'weeks' } }]) {
       const res = await call('POST', '/runs', { body: { productId: product.id, quantity: 2, ...bad } });
       assert.equal(res.status, 400, JSON.stringify(bad));
     }
     assert.equal(await WarrantyUnit.countDocuments(), before_);
+  });
+
+  test('a product without warranty gets IDs too, but its warranty cannot be started', async () => {
+    const cable = await Product.create({ name: 'USB Cable', sku: 'CB-2' });
+    for (const extra of [{ productId: cable.id }, { warranty: { period: 0, unit: 'months' } }]) {
+      const { codes } = await createRun({ quantity: 1, ...extra });
+      assert.equal((await call('GET', `/u/${codes[0]}`)).body.data.status, 'none');
+      assert.equal((await call('POST', `/u/${codes[0]}/start`, { body: { saleDate: today() }, auth: sales })).status, 400);
+      assert.equal((await call('GET', `?status=none&search=${codes[0]}`)).body.data.length, 1);
+      assert.equal((await call('GET', `?status=not_started&search=${codes[0]}`)).body.data.length, 0);
+    }
   });
 
   test('changing the product later does not change pieces already labelled', async () => {

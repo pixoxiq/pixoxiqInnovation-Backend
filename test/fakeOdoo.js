@@ -54,6 +54,30 @@ export const createFakeOdoo = ({ apiKey, db }) => {
       { id: 71, name: 'Assembly (assigned)', production_id: [43, 'WH/MO/00043'], workcenter_id: [3, 'Assembly Line 1'], operation_id: [11, 'Assemble PCB'], product_id: [900, 'Smart Scale'], state: 'ready', qty_production: 20, qty_produced: 0, qty_remaining: 20, product_uom_id: [1, 'Units'], employee_assigned_ids: [502], date_start: false },
       { id: 60, name: 'Old', production_id: [30, 'WH/MO/00030'], workcenter_id: [3, 'Assembly Line 1'], operation_id: false, product_id: [900, 'Smart Scale'], state: 'done', qty_production: 10, qty_produced: 10, qty_remaining: 0, product_uom_id: [1, 'Units'], employee_assigned_ids: [], date_start: false },
     ],
+    // Inventory (Odoo 19 stock): the main stock with a shelf, and Returns / Rework next to it
+    products: [
+      { id: 900, name: 'Smart Scale', display_name: '[SC-1] Smart Scale', default_code: 'SC-1', tracking: 'none', uom_id: [1, 'Units'], is_storable: true },
+      { id: 910, name: 'Earbuds', display_name: '[EB-1] Earbuds', default_code: 'EB-1', tracking: 'serial', uom_id: [1, 'Units'], is_storable: true },
+      { id: 911, name: 'Installation', display_name: 'Installation', default_code: false, tracking: 'none', uom_id: [1, 'Units'], is_storable: false },
+    ],
+    locations: [
+      { id: 4, complete_name: 'Partners/Vendors', usage: 'supplier', location_id: false, warehouse_id: false },
+      { id: 5, complete_name: 'Partners/Customers', usage: 'customer', location_id: false, warehouse_id: false },
+      { id: 7, complete_name: 'WH', usage: 'view', location_id: false, warehouse_id: [1, 'WH'] },
+      { id: 8, complete_name: 'WH/Stock', usage: 'internal', location_id: [7, 'WH'], warehouse_id: [1, 'WH'] },
+      { id: 16, complete_name: 'Virtual Locations/Scrap', usage: 'inventory', location_id: false, warehouse_id: false },
+      { id: 30, complete_name: 'WH/Stock/Shelf A', usage: 'internal', location_id: [8, 'WH/Stock'], warehouse_id: [1, 'WH'] },
+      { id: 31, complete_name: 'WH/Returns', usage: 'internal', location_id: [7, 'WH'], warehouse_id: [1, 'WH'] },
+      { id: 32, complete_name: 'WH/Rework', usage: 'internal', location_id: [7, 'WH'], warehouse_id: [1, 'WH'] },
+    ],
+    warehouses: [{ id: 1, name: 'WH', lot_stock_id: [8, 'WH/Stock'], in_type_id: [1, 'Receipts'], out_type_id: [2, 'Delivery Orders'], int_type_id: [5, 'Internal Transfers'] }],
+    lots: [],
+    quants: [],
+    pickings: [],
+    moveLines: [],
+    scraps: [],
+    // stock.picking button_validate answers with a question (wizard) instead of finishing while true
+    askOnValidate: false,
     hrAttendances: [],
     productivity: [],
     losses: [
@@ -99,6 +123,13 @@ export const createFakeOdoo = ({ apiKey, db }) => {
       'crm.lead': ['name', 'contact_name', 'partner_name', 'email_from', 'phone', 'country_id', 'city', 'description', 'type', 'source_id', 'tag_ids', 'user_id', 'active'],
       'res.country': ['name', 'code'],
       'res.partner': ['name', 'customer_rank'],
+      'product.product': ['name', 'display_name', 'default_code', 'tracking', 'uom_id', 'is_storable'],
+      'stock.lot': ['name', 'product_id', 'location_id'],
+      'stock.location': ['complete_name', 'usage', 'location_id', 'warehouse_id'],
+      'stock.picking': ['name', 'origin', 'partner_id', 'picking_type_id', 'location_id', 'location_dest_id', 'move_ids', 'state'],
+      'stock.move': ['product_id', 'product_uom', 'product_uom_qty', 'location_id', 'location_dest_id', 'picked', 'move_line_ids'],
+      'stock.move.line': ['product_id', 'product_uom_id', 'quantity', 'lot_id', 'lot_name', 'location_id', 'location_dest_id', 'picking_id', 'picking_code', 'picking_partner_id', 'state', 'date'],
+      'stock.scrap': ['name', 'product_id', 'lot_id', 'location_id', 'scrap_qty', 'origin', 'state'],
       'hr.employee': ['name', 'barcode', 'pin', 'department_id', 'job_title', 'active', 'user_id', 'image_1920', 'image_128', 'write_date'],
       'mrp.workorder': ['name', 'production_id', 'workcenter_id', 'operation_id', 'product_id', 'state', 'qty_production', 'qty_produced', 'qty_producing', 'qty_remaining', 'product_uom_id', 'employee_ids', 'employee_assigned_ids', 'connected_employee_ids', 'date_start', 'time_ids'],
       'mrp.workcenter': ['name', 'code', 'employee_ids', 'company_id'],
@@ -121,6 +152,11 @@ export const createFakeOdoo = ({ apiKey, db }) => {
     if (op === '<') return v !== false && v != null && v < value;
     if (op === '>=') return v !== false && v != null && v >= value;
     if (op === '>') return v !== false && v != null && v > value;
+    if (op === 'child_of') {
+      const parents = [].concat(value);
+      for (let at = state.locations.find((l) => l.id === v); at; at = state.locations.find((l) => l.id === idOf(at.location_id))) if (parents.includes(at.id)) return true;
+      return false;
+    }
     throw new Error(`fake odoo: unsupported operator ${op}`);
   };
   // Odoo domains in prefix notation: '|' / '&' take the next two expressions, the rest are ANDed
@@ -155,7 +191,119 @@ export const createFakeOdoo = ({ apiKey, db }) => {
       'resource.calendar.leaves': state.calendarLeaves,
       'hr.leave': state.hrLeaves,
       'resource.calendar.attendance': state.attendances,
+      'product.product': state.products,
+      'stock.lot': state.lots,
+      'stock.location': state.locations,
+      'stock.warehouse': state.warehouses,
+      'stock.quant': state.quants,
+      'stock.picking': state.pickings,
+      'stock.move.line': state.moveLines,
+      'stock.scrap': state.scraps,
     }[model]);
+  // ---------- Inventory: a serial number is in one place, and only a finished document moves it ----------
+  const refuse = (message, status = 422) => Object.assign(new Error(message), { status });
+  const utc = (d = new Date()) => d.toISOString().slice(0, 19).replace('T', ' ');
+  const place = (id) => [id, state.locations.find((l) => l.id === id).complete_name];
+  const addStock = (productId, lotId, locationId, quantity) => {
+    let quant = state.quants.find((q) => q.lot_id[0] === lotId && q.location_id[0] === locationId);
+    if (!quant) state.quants.push((quant = { id: (state.nextId += 1), product_id: [productId, 'product'], lot_id: [lotId, 'lot'], location_id: place(locationId), quantity: 0 }));
+    quant.quantity += quantity;
+    if (Math.abs(quant.quantity) > 1) throw refuse('The serial number has already been assigned');
+    if (!quant.quantity) state.quants.splice(state.quants.indexOf(quant), 1);
+  };
+  const move = (line, date = utc()) => {
+    addStock(line.product_id[0], line.lot_id[0], line.location_id[0], -1);
+    addStock(line.product_id[0], line.lot_id[0], line.location_dest_id[0], 1);
+    Object.assign(line, { state: 'done', date });
+  };
+  const KINDS = { 1: ['incoming', 'IN'], 2: ['outgoing', 'OUT'], 5: ['internal', 'INT'] };
+  const createPicking = (vals) => {
+    const unknown = Object.keys(vals).filter((k) => !fieldsOf('stock.picking').includes(k));
+    if (unknown.length) throw refuse(`Invalid field '${unknown[0]}' in 'stock.picking'`);
+    const id = (state.nextId += 1);
+    const [code, short] = KINDS[vals.picking_type_id];
+    const picking = { id, name: `WH/${short}/${String(id).padStart(5, '0')}`, origin: vals.origin || false, partner_id: false, picking_type_id: [vals.picking_type_id, code], location_id: place(vals.location_id), location_dest_id: place(vals.location_dest_id), state: 'assigned' };
+    if (vals.partner_id) picking.partner_id = [vals.partner_id, state.partners.find((p) => p.id === vals.partner_id).name];
+    for (const [, , m] of vals.move_ids || []) {
+      const bad = Object.keys(m).filter((k) => !fieldsOf('stock.move').includes(k));
+      if (bad.length) throw refuse(`Invalid field '${bad[0]}' in 'stock.move'`);
+      for (const [, , l] of m.move_line_ids) {
+        const lot = state.lots.find((x) => x.id === l.lot_id);
+        if (!lot || lot.product_id[0] !== l.product_id) throw refuse('The serial number does not belong to this product');
+        state.moveLines.push({ id: (state.nextId += 1), product_id: lot.product_id, lot_id: [lot.id, lot.name], quantity: l.quantity, location_id: place(l.location_id), location_dest_id: place(l.location_dest_id), picking_id: [id, picking.name], picking_code: code, picking_partner_id: picking.partner_id, state: 'assigned', date: utc() });
+      }
+    }
+    state.pickings.push(picking);
+    return picking;
+  };
+  const validatePicking = (picking, date) => {
+    if (picking.state === 'done') return;
+    for (const line of state.moveLines.filter((l) => l.picking_id[0] === picking.id)) move(line, date);
+    picking.state = 'done';
+  };
+  // What a person does in Odoo itself: put serial numbers in stock, deliver them, take them back
+  const warehouse = {
+    lot: (code) => state.lots.find((l) => l.name === code),
+    addToStock: (codes, locationId = 8) => codes.forEach((code) => addStock(warehouse.lot(code).product_id[0], warehouse.lot(code).id, locationId, 1)),
+    transfer: ({ codes, type, from, to, partnerId, origin, date }) => {
+      const lines = codes.map((code) => [0, 0, { product_id: warehouse.lot(code).product_id[0], lot_id: warehouse.lot(code).id, quantity: 1, location_id: from, location_dest_id: to }]);
+      const picking = createPicking({ picking_type_id: type, partner_id: partnerId, origin, location_id: from, location_dest_id: to, move_ids: [[0, 0, { move_line_ids: lines }]] });
+      validatePicking(picking, date && utc(date));
+      return picking;
+    },
+    deliver: (codes, options) => warehouse.transfer({ codes, type: 2, from: 8, to: 5, ...options }),
+    takeBack: (codes, options) => warehouse.transfer({ codes, type: 1, from: 5, to: 8, ...options }),
+    where: (code) => state.quants.filter((q) => q.lot_id[0] === warehouse.lot(code).id && q.quantity > 0).map((q) => q.location_id[1]).join(),
+  };
+
+  const stockCall = (model, method, p) => {
+    if (model === 'stock.lot' && method === 'create') {
+      return p.vals_list.map(({ name, product_id: productId }) => {
+        if (state.lots.some((l) => l.name === name && l.product_id[0] === productId)) throw refuse('The combination of serial number and product must be unique within a company');
+        const id = (state.nextId += 1);
+        state.lots.push({ id, name, product_id: [productId, state.products.find((x) => x.id === productId).name], location_id: false });
+        return id;
+      });
+    }
+    if (model === 'stock.lot' && method === 'unlink') {
+      if (state.moveLines.some((l) => p.ids.includes(l.lot_id[0]))) throw refuse('This serial number is used in a transfer');
+      state.lots = state.lots.filter((l) => !p.ids.includes(l.id));
+      return true;
+    }
+    if (model === 'stock.picking' && method === 'create') return p.vals_list.map((vals) => createPicking(vals).id);
+    if (model === 'stock.picking' && method === 'button_validate') {
+      if (state.askOnValidate) return { type: 'ir.actions.act_window', res_model: 'stock.backorder.confirmation' };
+      state.pickings.filter((x) => p.ids.includes(x.id)).forEach((x) => validatePicking(x));
+      return true;
+    }
+    if (model === 'stock.scrap' && method === 'create') {
+      return p.vals_list.map((vals) => {
+        const id = (state.nextId += 1);
+        state.scraps.push({ id, name: 'New', state: 'draft', ...vals });
+        return id;
+      });
+    }
+    if (model === 'stock.scrap' && method === 'action_validate') {
+      const scrap = state.scraps.find((s) => s.id === p.ids[0]);
+      const there = state.quants.some((q) => q.lot_id[0] === scrap.lot_id && q.location_id[0] === scrap.location_id && q.quantity >= 1);
+      if (!there) return { type: 'ir.actions.act_window', res_model: 'stock.warn.insufficient.qty.scrap' };
+      addStock(scrap.product_id, scrap.lot_id, scrap.location_id, -1);
+      addStock(scrap.product_id, scrap.lot_id, 16, 1);
+      Object.assign(scrap, { state: 'done', name: `SP/${scrap.id}` });
+      return true;
+    }
+    return undefined;
+  };
+
+  // "date desc, id" -> compares two records
+  const sorter = (order) => (a, b) => {
+    for (const part of String(order).split(',')) {
+      const [field, direction] = part.trim().split(' ');
+      if (a[field] !== b[field]) return (a[field] < b[field] ? -1 : 1) * (direction === 'desc' ? -1 : 1);
+    }
+    return 0;
+  };
+
   // Archived records are hidden unless context.active_test is false (models with `active` only)
   const visible = (model, rows, p) => (model === 'calendar.event' && p.context?.active_test !== false ? rows.filter((r) => r.active !== false) : rows);
   const pick = (r, fields) => ({ id: r.id, ...Object.fromEntries((fields?.length ? fields : Object.keys(r)).map((f) => [f, r[f] ?? false])) });
@@ -172,10 +320,15 @@ export const createFakeOdoo = ({ apiKey, db }) => {
     if (!rows) return { status: 404, body: { message: `the model '${model}' does not exist` } };
     if (method === 'search_count') return { body: visible(model, rows, p).filter((r) => matches(r, p.domain)).length };
     if (method === 'search_read') {
-      const found = visible(model, rows, p).filter((r) => matches(r, p.domain)).slice(0, p.limit || undefined);
+      const all = visible(model, rows, p).filter((r) => matches(r, p.domain));
+      if (model.startsWith('stock.') && p.order) all.sort(sorter(p.order));
+      const from = p.offset || 0;
+      const found = all.slice(from, p.limit ? from + p.limit : undefined);
       return { body: found.map((r) => ({ id: r.id, ...Object.fromEntries((p.fields || []).map((f) => [f, r[f] ?? false])) })) };
     }
     if (method === 'read') return { body: rows.filter((r) => p.ids.includes(r.id)).map((r) => pick(r, p.fields)) };
+    const stock = model.startsWith('stock.') ? stockCall(model, method, p) : undefined;
+    if (stock !== undefined) return { body: stock };
     if (model === 'calendar.event' && method === 'create') {
       if (state.failEventCreate) throw Object.assign(new Error('calendar error'), { status: 500 });
       const ids = p.vals_list.map((vals) => {
@@ -252,7 +405,7 @@ export const createFakeOdoo = ({ apiKey, db }) => {
       if (state.mode === 'down') return send(503, { message: 'Service Unavailable' });
       if (state.mode === 'unauthorized') return send(401, { name: 'werkzeug.exceptions.Unauthorized', message: 'Invalid apikey' });
       if (req.headers.authorization !== `bearer ${apiKey}` || req.headers['x-odoo-database'] !== db) return send(401, { message: 'Invalid apikey' });
-      if (state.mode === 'denied' && ['create', 'write'].includes(method)) return send(403, { name: 'odoo.exceptions.AccessError', message: `You are not allowed to modify '${model}' records.` });
+      if (state.mode === 'denied' && ['create', 'write', 'button_validate', 'action_validate'].includes(method)) return send(403, { name: 'odoo.exceptions.AccessError', message: `You are not allowed to modify '${model}' records.` });
       try {
         const out = handle(model, method, JSON.parse(raw || '{}'));
         if (state.delayMs && (!state.delayOnly || [].concat(state.delayOnly).includes(`${model}.${method}`))) return setTimeout(() => !res.destroyed && send(out.status || 200, out.body), state.delayMs);
@@ -263,5 +416,5 @@ export const createFakeOdoo = ({ apiKey, db }) => {
     });
   });
 
-  return { server, state };
+  return { server, state, warehouse };
 };

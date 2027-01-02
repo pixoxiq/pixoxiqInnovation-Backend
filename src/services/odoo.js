@@ -15,7 +15,10 @@ const RETRYABLE = ['UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AG
 // After a timeout or a dropped connection Odoo may already have applied the write, and sending it
 // again would create a duplicate record (callers recover from those with their own idempotency).
 const NOT_SENT = ['UND_ERR_CONNECT_TIMEOUT', 'EAI_AGAIN', 'ECONNREFUSED', 'ENOTFOUND'];
-const WRITE_METHODS = new Set(['create', 'write', 'unlink', 'copy', 'message_post', 'action_archive', 'action_unarchive']);
+const WRITE_METHODS = new Set([
+  'create', 'write', 'unlink', 'copy', 'message_post', 'action_archive', 'action_unarchive',
+  'button_validate', 'action_validate', // stock.picking and stock.scrap: these move stock
+]);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Only the origin is used, so a pasted browser address like https://x.odoo.com/odoo/... works */

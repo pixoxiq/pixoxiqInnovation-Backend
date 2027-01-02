@@ -15,6 +15,9 @@ const productSchema = new mongoose.Schema(
       unit: { type: String, enum: { values: ['days', 'months', 'years'], message: 'Choose days, months or years' }, default: 'months' },
       terms: { type: String, trim: true, maxlength: 1000, default: '' },
     },
+    // The same product in Odoo (product.product). Its serial numbers are then created in Odoo too
+    odooProductId: { type: Number, default: null },
+    odooProductName: { type: String, trim: true, maxlength: 200, default: '' },
     isActive: { type: Boolean, default: true },
     order: { type: Number, default: 0 },
   },

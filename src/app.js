@@ -17,16 +17,16 @@ app.set('trust proxy', 1);
 // Uploaded images are loaded by the public site from a different origin
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
+const isOurClient = (origin) =>
+  // Allow server-to-server / curl requests (no origin) and configured clients
+  !origin || env.clientUrls.includes(origin.replace(/\/+$/, '')) ||
+  // In development allow any localhost port (Vite picks a free port)
+  (!env.isProd && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin));
+
 const corsOptions = {
   origin(origin, callback) {
-    // Allow server-to-server / curl requests (no origin) and configured clients
-    if (!origin || env.clientUrls.includes(origin.replace(/\/+$/, ''))) return callback(null, true);
-    // In development allow any localhost port (Vite picks a free port)
-    if (!env.isProd && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
-      return callback(null, true);
-    }
     // Unknown origin: send no CORS headers (browser blocks it) instead of a 500
-    return callback(null, false);
+    return callback(null, isOurClient(origin));
   },
   credentials: true,
   // Browsers ask before every request otherwise, which doubles the wait on slow connections
@@ -37,6 +37,11 @@ const corsOptions = {
   maxAge: 86400,
   optionsSuccessStatus: 204,
 };
+
+// The warranty page runs on the brands' own websites too, so any site may call the public warranty API.
+// It uses no login or cookies, and answers only what anyone holding the product can see.
+const openCors = cors({ origin: '*', methods: ['GET', 'POST'], allowedHeaders: ['Content-Type'], maxAge: 86400, optionsSuccessStatus: 204 });
+app.use('/api/public/warranty', (req, res, next) => (isOurClient(req.get('Origin')) ? next() : openCors(req, res, next)));
 
 // CORS must run before body parsing, routes and auth so preflights never hit `protect`
 app.use(cors(corsOptions));

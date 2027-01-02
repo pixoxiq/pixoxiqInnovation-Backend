@@ -2,15 +2,19 @@ import ApiError from '../../utils/ApiError.js';
 import asyncHandler from '../../utils/asyncHandler.js';
 import { isOdooEnabled } from '../../services/odoo.js';
 import { modelFields, pick, m2o, hrCall as odoo, cached } from '../hr/hrOdoo.js';
+import { daysLeft as daysLeftOf, parseCode, statusOf } from '../warrantyUnits/warrantyDates.js';
 import WarrantySettings from '../../models/WarrantySettings.js';
+import WarrantyUnit from '../../models/WarrantyUnit.js';
 
 // Warranty / serial number tracking (admin panel > Warranty). Read only against Odoo Inventory.
 //
 // Source of truth: Odoo delivery orders (stock.picking, type "outgoing", state "done").
 // Every delivered unit is a stock.move.line; when the product is tracked by serial number in
-// Odoo, that line carries the serial (stock.lot). Warranty starts on the delivery date and lasts
-// the months set in WarrantySettings (default, or a per-product override). Nothing from Odoo is
-// copied into MongoDB.
+// Odoo, that line carries the serial (stock.lot).
+//
+// One warranty per piece: a serial number made in the Warranty Portal has the warranty shown there
+// (sale date, replacement). Any other serial starts on the delivery date and lasts the months set in
+// WarrantySettings (default, or a per-product override). Nothing from Odoo is copied into MongoDB.
 
 const MAX_LINES = 5000; // delivered lines read per refresh (newest first)
 const DAY = 86400000;
@@ -32,29 +36,58 @@ const addMonths = (date, months) => {
 
 const parseOdoo = (s) => (s ? new Date(`${String(s).replace(' ', 'T')}Z`) : null);
 
-// Delivered lines from Odoo, shaped once and cached briefly (Odoo Online rate-limits bursts)
-const deliveredLines = () =>
-  cached('warranty:lines', 60_000, async () => {
-    const fields = await modelFields('stock.move.line');
-    const lines = await odoo('stock.move.line', 'search_read', {
-      domain: [['picking_code', '=', 'outgoing'], ['state', '=', 'done']],
-      fields: pick(fields, ['lot_id', 'lot_name', 'product_id', 'picking_id', 'picking_partner_id', 'move_partner_id', 'date', 'quantity', 'qty_done']),
-      order: 'date desc, id desc',
-      limit: MAX_LINES,
-    });
-    return lines.map((l) => ({
-      id: l.id,
-      serial: Array.isArray(l.lot_id) ? l.lot_id[1] : l.lot_name || null,
-      lotId: Array.isArray(l.lot_id) ? l.lot_id[0] : null,
-      product: m2o(l.product_id),
-      delivery: m2o(l.picking_id),
-      customer: m2o(l.move_partner_id) || m2o(l.picking_partner_id),
-      dispatchedAt: l.date || null,
-      quantity: l.quantity ?? l.qty_done ?? 0,
-    }));
+// Delivered lines from Odoo, newest first
+const readLines = async (filter = []) => {
+  const fields = await modelFields('stock.move.line');
+  const lines = await odoo('stock.move.line', 'search_read', {
+    domain: [['picking_code', '=', 'outgoing'], ['state', '=', 'done'], ...filter],
+    fields: pick(fields, ['lot_id', 'lot_name', 'product_id', 'picking_id', 'picking_partner_id', 'move_partner_id', 'date', 'quantity', 'qty_done']),
+    order: 'date desc, id desc',
+    limit: MAX_LINES,
   });
+  return lines.map((l) => ({
+    id: l.id,
+    serial: Array.isArray(l.lot_id) ? l.lot_id[1] : l.lot_name || null,
+    lotId: Array.isArray(l.lot_id) ? l.lot_id[0] : null,
+    product: m2o(l.product_id),
+    delivery: m2o(l.picking_id),
+    customer: m2o(l.move_partner_id) || m2o(l.picking_partner_id),
+    dispatchedAt: l.date || null,
+    quantity: l.quantity ?? l.qty_done ?? 0,
+  }));
+};
 
-const withWarranty = (line, settings, now = Date.now()) => {
+// Shaped once and cached briefly (Odoo Online rate-limits bursts)
+const deliveredLines = () => cached('warranty:lines', 60_000, () => readLines());
+
+// Warranty of a piece with our own serial number, in the words of this page
+const portalWarranty = (unit, settings) => {
+  const daysLeft = daysLeftOf(unit);
+  const status = { in: daysLeft <= settings.expiringDays ? 'expiring' : 'active', out: 'expired' }[statusOf(unit)] || statusOf(unit);
+  return {
+    portalCode: unit.code,
+    warranty: { period: unit.warranty.period, unit: unit.warranty.unit },
+    warrantyStart: unit.saleDate,
+    warrantyEnd: unit.warrantyEnd,
+    daysLeft,
+    status,
+  };
+};
+
+/** Our own pieces among these serial numbers, by serial number */
+const portalUnits = async (serials) => {
+  const units = await WarrantyUnit.find({ code: { $in: serials.filter(Boolean) } }).select('code warranty saleDate warrantyEnd replacedBy history.action history.at').lean();
+  return new Map(units.map((u) => [u.code, u]));
+};
+
+// One of our pieces that came back to good stock after this delivery is no longer with that customer
+const isBack = (line, unit) => {
+  const restocked = unit?.history?.findLast((h) => h.action === 'restocked');
+  return Boolean(restocked) && parseOdoo(line.dispatchedAt) < restocked.at;
+};
+
+const withWarranty = (line, settings, unit, now = Date.now()) => {
+  if (unit) return { ...line, ...portalWarranty(unit, settings) };
   const override = settings.overrides.find((o) => o.productId === line.product?.id);
   const months = override ? override.months : settings.defaultMonths;
   const start = parseOdoo(line.dispatchedAt);
@@ -72,15 +105,25 @@ const withWarranty = (line, settings, now = Date.now()) => {
   };
 };
 
-const STATUSES = ['active', 'expiring', 'expired', 'unknown'];
+const STATUSES = ['active', 'expiring', 'expired', 'unknown', 'not_started', 'replaced', 'none'];
 
 // GET /api/warranty/dispatches?search=&status=&serial=with|without&page=&limit=
 export const listDispatches = asyncHandler(async (req, res) => {
   await requireInventory();
   const settings = await WarrantySettings.get();
-  const all = (await deliveredLines()).map((l) => withWarranty(l, settings));
+  const lines = await deliveredLines();
+  const units = await portalUnits(lines.map((l) => l.serial));
+  // One row for each piece of ours, its last delivery: after a claim the same piece can go out again
+  const shown = new Set();
+  const all = [];
+  for (const line of lines) {
+    const unit = units.get(line.serial);
+    if (unit && (shown.has(unit.code) || isBack(line, unit))) continue;
+    if (unit) shown.add(unit.code);
+    all.push(withWarranty(line, settings, unit));
+  }
 
-  const summary = { total: all.length, serialised: 0, active: 0, expiring: 0, expired: 0, unknown: 0 };
+  const summary = { total: all.length, serialised: 0, ...Object.fromEntries(STATUSES.map((s) => [s, 0])) };
   for (const r of all) {
     summary[r.status] += 1;
     if (r.serial) summary.serialised += 1;
@@ -110,21 +153,29 @@ export const listDispatches = asyncHandler(async (req, res) => {
   });
 });
 
-// GET /api/warranty/lookup?serial=XYZ  — exact serial check (case-insensitive)
+// GET /api/warranty/lookup?serial=XYZ  — exact serial check (case-insensitive); a scanned QR link works too
 export const lookupSerial = asyncHandler(async (req, res) => {
   await requireInventory();
-  const serial = String(req.query.serial || '').trim().slice(0, 80);
-  if (!serial) throw ApiError.badRequest('Enter a serial number');
+  const typed = String(req.query.serial || '').trim().slice(0, 300);
+  if (!typed) throw ApiError.badRequest('Enter a serial number');
   const settings = await WarrantySettings.get();
-  const lines = (await deliveredLines()).filter((l) => l.serial && l.serial.toLowerCase() === serial.toLowerCase());
+  const unit = (await portalUnits([parseCode(typed)])).values().next().value;
+  const serial = unit ? unit.code : typed.slice(0, 80);
+  // Asked from Odoo for this serial only: the list above holds just the newest deliveries
+  const lots = (await odoo('stock.lot', 'search_read', { domain: [['name', '=ilike', serial]], fields: ['name', 'product_id', 'location_id'], limit: 50 }))
+    .filter((l) => l.name.toLowerCase() === serial.toLowerCase());
+  const lines = lots.length ? (await readLines([['lot_id', 'in', lots.map((l) => l.id)]])).filter((l) => !isBack(l, unit)) : [];
   if (lines.length) {
     // The newest delivery of that serial is the one in the customer's hands
-    return res.json({ success: true, data: { found: true, dispatched: true, ...withWarranty(lines[0], settings), history: lines.length } });
+    return res.json({ success: true, data: { found: true, dispatched: true, ...withWarranty(lines[0], settings, unit), history: lines.length } });
   }
-  // Known in Odoo but never delivered (still in stock)?
-  const [lot] = await odoo('stock.lot', 'search_read', { domain: [['name', '=ilike', serial]], fields: ['name', 'product_id', 'location_id'], limit: 1 });
-  if (lot) {
-    return res.json({ success: true, data: { found: true, dispatched: false, serial: lot.name, product: m2o(lot.product_id), location: m2o(lot.location_id) } });
+  // Known but not delivered in Odoo (in stock, or not sent to Odoo)
+  if (lots.length || unit) {
+    const [lot] = lots;
+    return res.json({
+      success: true,
+      data: { found: true, dispatched: false, serial: lot?.name || serial, product: m2o(lot?.product_id), location: m2o(lot?.location_id), ...(unit && portalWarranty(unit, settings)) },
+    });
   }
   res.json({ success: true, data: { found: false, serial } });
 });

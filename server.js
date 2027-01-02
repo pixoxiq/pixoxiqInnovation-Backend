@@ -52,6 +52,7 @@ const start = async () => {
   const { startProductionMonitor } = await import('./src/services/productionMonitor.js');
   const { loadOdooConnection } = await import('./src/services/odoo.js');
   const { startRecruitmentSync } = await import('./src/services/recruitmentSync.js');
+  const { startWarrantyJobs } = await import('./src/modules/warrantyUnits/warrantyJobs.js');
   const { emailStatus } = await import('./src/services/emailService.js');
   const { backfillServiceImages } = await import('./src/utils/serviceImages.js');
 
@@ -76,6 +77,7 @@ const start = async () => {
   startAppointmentSync();
   startProductionMonitor();
   startRecruitmentSync();
+  startWarrantyJobs();
 };
 
 start().catch((err) => {

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
 import vacancyController from '../controllers/vacancyController.js';
 import certificateController from '../controllers/certificateController.js';
@@ -18,7 +19,7 @@ import { saveConsent, getConsent, withdrawConsent } from '../controllers/cookieC
 import announcementController from '../controllers/announcementController.js';
 import { subscribe, verify, unsubscribe } from '../controllers/newsletterController.js';
 import { getPublicIdCard } from '../modules/idcards/idCardController.js';
-import { getPublicWarranty, startPublicWarranty } from '../modules/warrantyUnits/warrantyUnitController.js';
+import { INVOICE_TYPES, getPublicWarranty, startPublicWarranty } from '../modules/warrantyUnits/warrantyUnitController.js';
 import { optionalUser } from '../middleware/userAuth.js';
 import { createUploader, DOCX_TYPE } from '../middleware/upload.js';
 
@@ -34,6 +35,9 @@ const contactUpload = createUploader('messages', {
   databaseTypes: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
 }).array('attachments', MAX_ATTACHMENTS);
 
+// Bill of a warranty started after the sale day: one photo or PDF, kept in the database (private)
+const invoiceUpload = createUploader('warranty', { databaseFields: ['invoice'], databaseTypes: INVOICE_TYPES }).single('invoice');
+
 // Unauthenticated endpoints consumed by the public website
 const router = Router();
 
@@ -47,9 +51,12 @@ router.get('/visiting-card', getPublicCard);
 router.get('/visiting-card/:slug', getPublicEmployeeCard);
 // Employees view their own ID card by ID number (pixoxiq.com/employees/idcard)
 router.get('/id-card/:number', idCardLimiter, getPublicIdCard);
-// Shop staff check an ID and start its warranty, without an account (pixoxiq.com/warranty)
+// Shop staff check an ID and start its warranty, without an account (pixoxiq.com/warranty and the brands' websites)
 router.get('/warranty/:code', warrantyReadLimiter, getPublicWarranty);
-router.post('/warranty/:code/start', warrantyStartLimiter, startPublicWarranty);
+router.post('/warranty/:code/start', warrantyStartLimiter, invoiceUpload, startPublicWarranty);
+// The warranty page as a script, which a brand adds to its own website once
+const warrantyWidget = fileURLToPath(new URL('../modules/warrantyUnits/brandWidget.js', import.meta.url));
+router.get('/warranty-widget.js', (req, res) => res.sendFile(warrantyWidget, { maxAge: '10m' }));
 router.get('/files/:id', getFile);
 router.get('/about', getPublicAbout);
 router.get('/process', getPublicProcess);

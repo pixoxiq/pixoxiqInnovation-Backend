@@ -155,6 +155,15 @@ export const reviewLimiter = rateLimit({
   message: { success: false, code: 'rate_limited', message: 'Too many reviews sent, please try again in an hour' },
 });
 
+// Programs on the laser PCs (per IP; a factory shares one)
+export const laserLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many requests, please wait a moment' },
+});
+
 // Public warranty page (per IP; a busy shop shares one): reading an ID and starting its warranty
 export const warrantyReadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

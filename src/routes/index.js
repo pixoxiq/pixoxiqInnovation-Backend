@@ -35,6 +35,7 @@ import hrRoutes from '../modules/hr/hrRoutes.js';
 import warehouseRoutes from '../modules/warehouse/warehouseRoutes.js';
 import warrantyRoutes from '../modules/warranty/warrantyRoutes.js';
 import warrantyUnitRoutes from '../modules/warrantyUnits/warrantyUnitRoutes.js';
+import laserStationRoutes from '../modules/warrantyUnits/laserStationRoutes.js';
 import idCardRoutes from '../modules/idcards/idCardRoutes.js';
 import manufacturingRoutes from '../modules/manufacturing/manufacturingRoutes.js';
 import developmentRoutes from '../modules/development/developmentRoutes.js';
@@ -51,6 +52,8 @@ router.use('/account', accountRoutes);
 // Shop floor kiosk: registered tablets + employee kiosk sessions (no admin login)
 router.use('/kiosk', kioskRoutes);
 router.use('/face-service', faceServiceRoutes);
+// Laser PCs fetch the next serial number to engrave (laser-station/, no admin login)
+router.use('/laser', laserStationRoutes);
 
 // Admin (JWT protected)
 router.get('/dashboard/stats', protect, getStats);
@@ -86,6 +89,7 @@ router.use('/quality', qualityRoutes);
 router.post('/services/upload', protect, createUploader('services', { databaseFields: ['image'] }).single('image'), serviceController.uploadImage);
 router.use('/services', protect, resourceRouter(serviceController));
 // Product catalogue: admins manage it; sales users read it via /sales-enquiries/products
+router.get('/products/odoo', protect, authorize('superadmin', 'admin'), productController.listOdoo); // before /products/:id
 router.use('/products', protect, authorize('superadmin', 'admin'), resourceRouter(productController));
 router.use(
   '/certificates',
